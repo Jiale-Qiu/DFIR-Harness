@@ -27,7 +27,10 @@ Pipeline (see `main.py`):
    step/Uncertain summary (`_STATUS_REQUEST`, tools disabled, rendered only inside the
    panel via `display=False`), which the analyst approves or redirects. `llm_ui` splits the
    status into labeled sections. Redirects reset the round budget; declines without feedback
-   end the turn.
+   end the turn. Every request passes through `modules/context.py` first so it fits the model
+   window: the system prompt and newest exchange are preserved verbatim, older exchanges are
+   replaced by a `[CONTEXT COMPACTED]` digest, and the stored transcript is never mutated.
+   Budget = `DFIR_CONTEXT_WINDOW` (default 32768) minus half of `MAX_TOKENS`.
 6. `modules/llm_ui.py` — Rich rendering (streaming markdown/thinking), result tables, and
    the human-in-the-loop confirmation prompts (`confirm_sql`, `confirm_terminal`,
    `confirm_action`, `declined_payload`).
@@ -139,6 +142,9 @@ against evidence to "test" a code change.
 - **Keep the check-in gate deterministic.** `_check_in` in `modules/llm_cli.py` enforces
   the analyst cadence from the agent loop; do not replace it with prompt-only instructions
   or let a tool decline skip it. Model output is advisory, the loop decides.
+- **Never send an unbounded request.** All completions go through `_fit_context` →
+  `modules/context.py`; keep the system prompt verbatim, never orphan `tool` messages, and
+  never mutate the stored transcript while building a request.
 - **Handle failures defensively.** Subprocess/OS/DB failures are caught and surfaced with
   a short Rich message rather than raised to the top level, matching `run_ez_command` and
   `mount_views`. The same applies to `modules/toolbox.py`: a missing or corrupt config must

@@ -90,6 +90,24 @@ command) and a quotable `detail` (path, hash, timestamp, row value), so each cla
 back to raw data. Every write prints a transcript confirmation (id, confidence, evidence count,
 total, path) or a rejection reason, and `/findings` displays the whole log any time.
 
+Context Window Management
+-------------------------
+Long sessions are compacted per request, so the model never receives more than it can hold:
+
+- Budget = `DFIR_CONTEXT_WINDOW` (default 32,768 tokens) minus `MAX_TOKENS / 2` reserved for the reply.
+- Size is estimated at ~4 characters per token — no tokenizer dependency, so it is an estimate with
+  margin, not an exact count.
+- The system prompt (schemas, paths, rules) is **always sent verbatim** and is never compacted away.
+- The analyst's opening request and the newest exchanges are kept verbatim; older exchanges are
+  replaced by a single `[CONTEXT COMPACTED]` digest listing which tools ran and what came back. If the
+  recent tail is itself too large, the recency allowance shrinks step by step (3 → 2 → 1 exchanges)
+  before any payload is truncated.
+- Tool calls are never split from their results (providers reject orphaned `tool` messages).
+- The stored transcript is **not** modified — only the request view. `/show`, `/findings`, `/audit`
+  and the result pane keep working over full history, and `findings.md` remains the durable record.
+
+Tune with `$env:DFIR_CONTEXT_WINDOW="131072"` for a large-window model, or `/clear` to reset entirely.
+
 Safety Layers
 -------------
 The harness assumes it runs inside a VM; on top of that, the evidence tree and the model's

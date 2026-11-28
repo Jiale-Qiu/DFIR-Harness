@@ -12,7 +12,7 @@ from openai import OpenAI
 from rich.markdown import Markdown
 from rich.table import Table
 
-from modules import audit, guard, integrity, toolbox
+from modules import audit, context, guard, integrity, toolbox
 from modules.common import format_bytes, safe_int
 from modules.llm_ui import (
     ConfirmDecision,
@@ -248,7 +248,11 @@ def _build_system_prompt(
         "OS and any attempt to modify it fails. Write or extract files only under `root=\"scratch\"` (the "
         "default working directory) and delete them when finished. Never try to change permissions, ACLs, "
         "or the guard (`icacls`, `Set-Acl`, `takeown`); such attempts are reverted, alerted and audited as "
-        "guard tampering. If a tool needs a writable location, use scratch."
+        "guard tampering. If a tool needs a writable location, use scratch.\n"
+        "13. Context management: long sessions get compacted, so your earlier messages may be replaced "
+        "by a `[CONTEXT COMPACTED]` digest. Do not rely on remembering raw output — re-run a query, "
+        "re-read a file slice, or read `findings.md` when you need exact values again. Record durable "
+        "conclusions with `record_finding` so they survive compaction."
     )
 
 
@@ -721,6 +725,19 @@ def _build_retry_messages(messages: list[dict], last_reasoning: str) -> list[dic
     return [*messages, {"role": "user", "content": nudge}]
 
 
+def _fit_context(messages: list[dict], state: dict) -> tuple[list[dict], int]:
+    """Builds a request-time view that fits the context window, preserving the system prompt."""
+    budget = context.budget_tokens(MAX_TOKENS // 2)
+    fitted, dropped = context.compact(messages, budget)
+    if dropped and state.get("last_compaction_drop") != dropped:
+        state["last_compaction_drop"] = dropped
+        console.print(
+            f"[yellow][*] Context compacted: {dropped} older message(s) summarised to stay inside "
+            f"the ~{budget:,}-token budget ({context.window_tokens():,}-token window).[/yellow]"
+        )
+    return fitted, dropped
+
+
 def _should_check_in(state: dict, round_idx: int) -> bool:
     every = state.get("checkin_every", 0)
     return every > 0 and round_idx > 0 and round_idx % every == 0
@@ -745,8 +762,9 @@ def _check_in(
     messages.append({"role": "user", "content": request})
     status = ""
     try:
+        status_messages, _dropped = _fit_context(messages, state)
         status, _reasoning, _tool_calls, _finish = _stream_completion(
-            client, model, messages, state, allow_tools=False, display=False
+            client, model, status_messages, state, allow_tools=False, display=False
         )
     except KeyboardInterrupt:
         console.print("\n[yellow][-] Status request interrupted.[/yellow]\n")
@@ -783,6 +801,7 @@ def _run_agent_turn(client: OpenAI, model: str, messages: list[dict], ctx: dict,
         # Reserve the final round (and empty-reply retries) for synthesis
         allow_tools = (round_idx < (MAX_TOOL_ROUNDS - 1)) and (empty_retries == 0)
         call_messages = _build_retry_messages(messages, last_reasoning) if empty_retries > 0 else messages
+        call_messages, _dropped = _fit_context(call_messages, state)
 
         reply, reasoning, tool_calls, finish_reason = _stream_completion(
             client,
@@ -952,6 +971,7 @@ def start_cli(
             "thinking_mode": DEFAULT_THINKING_MODE,
             "auto_sql": False,
             "checkin_every": DEFAULT_CHECKIN_ROUNDS,
+            "last_compaction_drop": 0,
             "guard_handle": None,
             "evidence_baseline": None,
             "history": [],
@@ -965,6 +985,10 @@ def start_cli(
     console.print(
         f"[dim]Model: {model} | Views: {', '.join(sorted(schemas))} | "
         f"Tools: {len(active_tools)} loaded | Type /pane for split viewer or /help for commands[/dim]\n"
+    )
+    console.print(
+        f"[dim]Context budget: ~{context.budget_tokens(MAX_TOKENS // 2):,} input tokens "
+        f"(window {context.window_tokens():,}; override with {context.WINDOW_ENV})[/dim]"
     )
     registered = [d for d in toolbox.load_directories() if os.path.isdir(d)]
     if registered:
