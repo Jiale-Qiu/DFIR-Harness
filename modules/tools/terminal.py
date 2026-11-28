@@ -175,17 +175,18 @@ def _run_terminal(args: dict, ctx: dict) -> dict:
         shell_name = Path(os.environ.get("COMSPEC", "cmd.exe")).name if os.name == "nt" else "/bin/sh"
 
     try:
-        proc = subprocess.run(
-            exec_args,
-            shell=use_shell,
-            cwd=str(cwd),
-            env=toolbox.build_env(),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-        )
+        with console.status(f"[dim]Running command (timeout {timeout}s)…[/dim]", spinner="dots"):
+            proc = subprocess.run(
+                exec_args,
+                shell=use_shell,
+                cwd=str(cwd),
+                env=toolbox.build_env(),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+            )
     except subprocess.TimeoutExpired as exc:
         out, _ = _cap(exc.stdout, MAX_STDOUT_CHARS)
         err_out, _ = _cap(exc.stderr, MAX_STDERR_CHARS)

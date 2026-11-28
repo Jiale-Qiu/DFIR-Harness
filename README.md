@@ -97,12 +97,15 @@ listed too, auto-detected via `importlib.metadata`, so packages added with a nor
 Analyst Check-ins
 -----------------
 The agent pauses every few tool rounds to report what it has established and the single
-next step it plans to take, then waits for you (default: every 3 rounds):
+next step it plans to take, then waits for you (default: every 2 rounds):
 
 ```
-+- Analyst Check-in (round 3) ------------------------------------------------+
++- Analyst Check-in (round 2) ------------------------------------------------+
 | Findings                                                                    |
 | target.exe has an alternate data stream + a suspicious Run key value        |
+|                                                                             |
+| Scope                                                                       |
+| new lead - the ADS payload is outside the requested ingest                  |
 |                                                                             |
 | Next step                                                                   |
 | dump and hash the ADS payload, then check Autoruns for persistence          |
@@ -110,12 +113,18 @@ next step it plans to take, then waits for you (default: every 3 rounds):
 | Not verified yet                                                            |
 | payload not extracted; no reputation check                                  |
 +-----------------------------------------------------------------------------+
-Continue? [Y]es / [n]o (or 'n <redirection>'): _
+Continue? [Y]es / [f]inish (report now) / [n]o (or 'n <redirection>'): _
 ```
 
 Enter/y continues; `n <direction>` (or `n` plus the feedback prompt) redirects the model
-instead, and a bare `n` stops the turn. Adjust the cadence in-session with
-`/checkin <rounds|on|off>` — `off` gives the model its full 10-round budget uninterrupted.
+instead, and a bare `n` stops the turn. `f` ends tool use immediately and makes the model
+write its final report from what it already established — the quickest way to stop a model
+that is running ahead of you. Adjust the cadence in-session with `/checkin <rounds|on|off>`
+— `off` gives the model its full 10-round budget uninterrupted.
+
+Scope control: the system prompt tells the agent to do exactly what was asked and to stop when
+it notices something suspicious beyond the request (reported under `Scope: new lead`), instead of
+pivoting into it. New lines of inquiry need a new instruction or your approval at a check-in.
 
 Findings Log (CER)
 ------------------

@@ -59,8 +59,10 @@ _MAX_BROWSING_PROMPT_ENTRIES = 25
 
 _STATUS_REQUEST = (
     "Check in with the analyst now. Do not call tools.\n"
-    "Reply with at most 6 short lines, one label per line, using exactly these labels:\n"
+    "Reply with at most 8 short lines, one label per line, using exactly these labels:\n"
     "Findings: what you have established so far, with the evidence behind each point.\n"
+    "Scope: 'within request' if the next step finishes what the analyst asked, or 'new lead' if it is "
+    "something you noticed beyond the request.\n"
     "Next step: the single next action you plan to take, and why.\n"
     "Uncertain: anything still unverified or speculative."
 )
@@ -283,6 +285,16 @@ def _build_system_prompt(
         "archives, Linux artifacts), or both — follow the evidence, not an assumed platform.\n"
         "Use your registered tools to query DuckDB artifacts, inspect case files, decode obfuscated payloads, "
         "or open Timeline Explorer when the analyst wants to inspect raw CSVs visually.\n\n"
+        "### Task Scope (CRITICAL)\n"
+        "- Do exactly what the analyst asked; finishing that request is the goal, not solving the whole case.\n"
+        "- A brief lookover of what you produced is fine (row counts, a small sample, obvious anomalies).\n"
+        "- The moment you notice something suspicious that is NOT part of the request, STOP: report it with "
+        "the exact evidence, say what it might mean, and ask whether to pursue it. Do not pivot into "
+        "investigating it on your own.\n"
+        "- New lines of inquiry (pivoting on a download, correlating other artifacts, sweeping more data) "
+        "need a new instruction from the analyst or explicit approval at a check-in.\n"
+        "- For a one-step request (ingest/parse/copy/read), end your turn after that step plus a short "
+        "summary; do not chain follow-up analysis onto it.\n\n"
         "### Mounted DuckDB Views & Columns\n"
         + "\n".join(schema_lines)
         + "\n\n"
@@ -330,7 +342,9 @@ def _build_system_prompt(
         f"10. Analyst check-ins: the harness may pause you every few tool rounds to show your findings and "
         "plan to the analyst. Keep each step small and independently verifiable, state ONE next action at a "
         "time, and never assume approval. If the analyst redirects you, drop the previous approach and follow "
-        "their direction. Do not attempt to answer the whole question in one turn when evidence is still "
+        "their direction. Report any lead beyond the request as `Scope: new lead` and stop there; the analyst "
+        "decides whether to pursue it. They may also answer with 'finish', which means end tool use and write "
+        "the final report now. Do not attempt to answer the whole question in one turn when evidence is still "
         "incomplete — report what is verified, flag what is not, and stop.\n"
         f"11. Findings log (`record_finding` -> `{base_resolved / FINDINGS_FILENAME}`): every MAJOR conclusion "
         "must be recorded once, in CER form — claim, direct evidence, reasoning. A major finding changes the "
@@ -970,16 +984,19 @@ def _check_in(
     request = (
         f"{_STATUS_REQUEST}\n"
         f"<harness_note>Findings log: {logged} finding(s) recorded so far. If this round established a "
-        "MAJOR conclusion that is not logged yet, call `record_finding` before continuing.</harness_note>"
+        "MAJOR conclusion that is not logged yet, call `record_finding` before continuing. If your Scope "
+        "line is 'new lead', stop after this summary: the analyst decides whether to pursue it, so do "
+        "not keep investigating it yourself.</harness_note>"
     )
     base_len = len(messages)
     messages.append({"role": "user", "content": request})
     status = ""
     try:
         status_messages, _dropped = _fit_context(messages, state)
-        status, _reasoning, _tool_calls, _finish = _stream_completion(
-            client, model, status_messages, state, allow_tools=False, display=False
-        )
+        with console.status("[dim]Preparing the analyst check-in…[/dim]", spinner="dots"):
+            status, _reasoning, _tool_calls, _finish = _stream_completion(
+                client, model, status_messages, state, allow_tools=False, display=False
+            )
     except KeyboardInterrupt:
         console.print("\n[yellow][-] Status request interrupted.[/yellow]\n")
     finally:
@@ -1001,6 +1018,26 @@ def _check_in(
             {"role": "user", "content": f"<analyst_redirect>\n{decision.feedback}\n</analyst_redirect>"}
         )
     return decision
+
+
+def _final_report_now(client: OpenAI, model: str, messages: list[dict], ctx: dict) -> None:
+    """Ends the turn with a synthesis-only report when the analyst asked to stop at a check-in."""
+    request = (
+        "The analyst ended tool use for this request. Do not call tools. Write the final report for what "
+        "is established so far: what you did, what looks suspicious (with exact evidence), what is still "
+        "unverified, and what you would investigate next if the analyst asks."
+    )
+    state = ctx["state"]
+    call_messages, _dropped = _fit_context([*messages, {"role": "user", "content": request}], state)
+    try:
+        reply, _reasoning, _tool_calls, _finish = _stream_completion(
+            client, model, call_messages, state, allow_tools=False
+        )
+    except KeyboardInterrupt:
+        console.print("\n[yellow][-] Final report cancelled.[/yellow]\n")
+        return
+    if reply.strip():
+        messages.append({"role": "assistant", "content": reply})
 
 
 def _run_agent_turn(client: OpenAI, model: str, messages: list[dict], ctx: dict, turn_start_idx: int) -> None:
@@ -1081,6 +1118,10 @@ def _run_agent_turn(client: OpenAI, model: str, messages: list[dict], ctx: dict,
 
         if _should_check_in(state, round_idx) and round_idx < MAX_TOOL_ROUNDS:
             decision = _check_in(client, model, messages, ctx, round_idx)
+            if decision.choice == "finish":
+                console.print("[cyan][*] Analyst ended tool use — writing the final report now.[/cyan]\n")
+                _final_report_now(client, model, messages, ctx)
+                return
             if decision.approved:
                 continue
             if decision.feedback:

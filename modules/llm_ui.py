@@ -381,8 +381,13 @@ def confirm_action(
     )
 
 
-_STATUS_LABELS = {"findings": "Findings", "next step": "Next step", "uncertain": "Not verified yet"}
-_STATUS_LABEL_RE = re.compile(r"(findings|next step|uncertain)\s*[*_]*\s*[:\-]\s*", re.IGNORECASE)
+_STATUS_LABELS = {
+    "findings": "Findings",
+    "scope": "Scope",
+    "next step": "Next step",
+    "uncertain": "Not verified yet",
+}
+_STATUS_LABEL_RE = re.compile(r"(findings|scope|next step|uncertain)\s*[*_]*\s*[:\-]\s*", re.IGNORECASE)
 _STATUS_NOISE_RE = re.compile(r"findings log:\s*\d+\s*finding\(s\) recorded so far\.?", re.IGNORECASE)
 
 
@@ -418,15 +423,34 @@ def confirm_checkpoint(status: str, round_no: int) -> ConfirmDecision:
     else:
         body = Text("[dim]Model returned no summary.[/dim]")
 
+    scope_note = None
+    for label, text in sections:
+        lowered = text.lower()
+        if label == "Scope" and ("new lead" in lowered or "outside" in lowered or "beyond" in lowered):
+            scope_note = (
+                "[yellow][!] Scope check: the model reports this next step is outside your request — "
+                "press f for a final report or n to redirect it.[/yellow]"
+            )
+            break
+
     return _prompt_panel_choice(
         title=f"[bold blue]Analyst Check-in (round {round_no})[/bold blue]",
         body=body,
         border_style="blue",
-        prompt_text="Continue? [Y]es / [n]o (or 'n <redirection>'): ",
-        choices={"": "yes", "y": "yes", "yes": "yes", "n": "no", "no": "no"},
+        prompt_text="Continue? [Y]es / [f]inish (report now) / [n]o (or 'n <redirection>'): ",
+        choices={
+            "": "yes",
+            "y": "yes",
+            "yes": "yes",
+            "f": "finish",
+            "finish": "finish",
+            "n": "no",
+            "no": "no",
+        },
         default_decline="no",
         decline_msg="[yellow][-] Check-in declined — the model will follow your direction.[/yellow]",
-        invalid_msg="[red][!] Press Enter to continue, or n [direction] to redirect.[/red]",
+        invalid_msg="[red][!] Enter y to continue, f for a final report now, or n [direction] to redirect.[/red]",
+        note=scope_note,
     )
 
 

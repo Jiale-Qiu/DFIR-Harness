@@ -32,10 +32,12 @@ Pipeline (see `main.py`):
    `/help`, `/pane`, `/autosql`, `/checkin`, `/priority`, reasoning level and thinking-mode
    slash commands. `_refresh_if_dirty` rebuilds the system prompt after a tool registers an
    `agent_*` table or marks a priority. `_check_in` is a loop-level gate:
-   every `state["checkin_every"]` tool rounds the model is asked for a Findings/Next
-   step/Uncertain summary (`_STATUS_REQUEST`, tools disabled, rendered only inside the
-   panel via `display=False`), which the analyst approves or redirects. `llm_ui` splits the
-   status into labeled sections. Redirects reset the round budget; declines without feedback
+   every `state["checkin_every"]` tool rounds (default 2) the model is asked for a
+   Findings/Scope/Next step/Uncertain summary (`_STATUS_REQUEST`, tools disabled, shown with a
+   status spinner while generating, rendered only inside the panel via `display=False`), which
+   the analyst approves, redirects, or ends with "finish" (→ `_final_report_now`, a
+   synthesis-only reply). `llm_ui` splits the status into labeled sections. Redirects reset the
+   round budget; declines without feedback
    end the turn. Every request passes through `modules/context.py` first so it fits the model
    window: the system prompt and newest exchange are preserved verbatim, older exchanges are
    replaced by a `[CONTEXT COMPACTED]` digest, and the stored transcript is never mutated.
