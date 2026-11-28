@@ -16,6 +16,7 @@ console = Console(highlight=False)
 FINDINGS_FILENAME = "findings.md"
 VALID_CONFIDENCE = ("high", "medium", "low")
 MAX_EVIDENCE_ITEMS = 12
+MAX_PROMPT_CHARS = 12_000
 _CLAIM_PREVIEW_CHARS = 100
 
 _HEADER = (
@@ -43,6 +44,58 @@ def count_findings(path: Path) -> int:
     except OSError:
         return 0
     return len(re.findall(r"^## F-\d+", text, re.MULTILINE))
+
+
+def _split_blocks(text: str) -> tuple[str, list[str]]:
+    """Splits the log into (preamble, finding blocks) on '## F-###' headings."""
+    parts = re.split(r"(?m)^(?=## F-\d+)", text or "")
+    if len(parts) <= 1:
+        return text or "", []
+    return parts[0], [part for part in parts[1:] if part.strip()]
+
+
+def findings_prompt_section(base_output: Path | str) -> str:
+    """Builds the system-prompt block that carries prior findings into a new session."""
+    path = Path(base_output) / FINDINGS_FILENAME
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+    _preamble, blocks = _split_blocks(text)
+    if not blocks:
+        return ""
+
+    header = (
+        "### Persisted Findings (earlier sessions)\n"
+        f"`{path}` already holds {len(blocks)} finding(s) recorded by an agent in a previous session. "
+        "Treat them as prior agent work, NOT verified fact: re-query evidence you rely on, build on them "
+        "instead of rediscovering the case, and never renumber or overwrite them — `record_finding` "
+        "continues the sequence. Read the full log with `read_file` (root='output', "
+        f"path='{FINDINGS_FILENAME}') when you need exact wording.\n\n<prior_findings>\n"
+    )
+
+    if len(text) <= MAX_PROMPT_CHARS:
+        excerpt = text.strip()
+    else:
+        index = "\n".join(f"- {block.splitlines()[0].lstrip('# ').strip()}" for block in blocks)
+        budget = max(0, MAX_PROMPT_CHARS - len(index) - 400)
+        recent: list[str] = []
+        for block in reversed(blocks):
+            if len(block) > budget:
+                if not recent:
+                    recent.insert(0, block[:budget].strip())
+                break
+            recent.insert(0, block.strip())
+            budget -= len(block)
+        excerpt = (
+            "Finding index (all entries):\n"
+            f"{index}\n\n"
+            "Most recent entries:\n\n" + "\n\n".join(recent) +
+            f"\n\n[excerpt — the full log is {len(text):,} characters; read {FINDINGS_FILENAME} for older entries]"
+        )
+
+    return header + excerpt.strip() + "\n</prior_findings>\n\n"
 
 
 def _one_line(value: object) -> str:

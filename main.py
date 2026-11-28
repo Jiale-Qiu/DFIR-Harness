@@ -95,9 +95,6 @@ def main() -> None:
         console.print("[red][!] Error: --skip-parse and --clear cannot be used together.[/red]")
         return
 
-    if not args.dry_run and not args.skip_parse and not preflight.ensure_ez_tools():
-        return
-
     main_directory = getValidDirectory(args.directory)
     if main_directory is None:
         return
@@ -115,15 +112,24 @@ def main() -> None:
         browsing_files = scanner.scanDirectory(main_directory)["browsing"]
         _report_browsing_history(browsing_files)
     else:
+        console.print("Analyzing main directory...\n")
+        files = scanner.scanDirectory(main_directory)
+
+        # Log-only/non-Windows cases have nothing to parse, so they must not depend on EZ Tools.
+        if not any(files.get(category) for category in PARSERS):
+            if not args.dry_run:
+                console.print(
+                    "[cyan][*] No Windows artifacts to parse — continuing to the investigation CLI.[/cyan]\n"
+                )
+        elif not args.dry_run and not preflight.ensure_ez_tools():
+            return
+
         if args.clear and base_output.exists():
             if args.dry_run:
                 console.print(f"[yellow][DRY-RUN] Would delete existing output at: {base_output.resolve()}[/yellow]\n")
             else:
                 shutil.rmtree(base_output)
                 console.print(f"[yellow][-] Cleared existing output at: {base_output.resolve()}[/yellow]\n")
-
-        console.print("Analyzing main directory...\n")
-        files = scanner.scanDirectory(main_directory)
 
         for category, items in files.items():
             console.print(f"{category.upper()}: {len(items)} files")

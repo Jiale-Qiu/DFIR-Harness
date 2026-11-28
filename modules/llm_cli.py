@@ -32,7 +32,19 @@ from modules.pane_bridge import (
 )
 from modules.tools import TOOL_SCHEMAS, execute_tool, list_tools
 from modules.tools.duckdb_sql import execute_sql
-from modules.tools.findings import FINDINGS_FILENAME, count_findings, findings_path
+from modules.tools.findings import (
+    FINDINGS_FILENAME,
+    count_findings,
+    findings_path,
+    findings_prompt_section,
+)
+from modules.tools.priorities import (
+    add_priority,
+    format_prompt_section as priorities_prompt_section,
+    load_priorities,
+    priorities_path,
+    remove_priority,
+)
 from modules.tools.terminal import get_terminal_env_summary, scratch_dir
 
 VALID_LEVELS = ("low", "medium", "high", "off")
@@ -181,6 +193,12 @@ def _build_system_prompt(
         f"- `{view}` ({info['rows']:,} rows): {', '.join(info['columns'])}"
         for view, info in schemas.items()
     ]
+    if not schema_lines:
+        schema_lines = [
+            "- (none) No Windows artifact views are mounted: this is probably a log-only or non-Windows "
+            "case. Work from `root=\"source\"` with `read_file`/`run_terminal`, then turn any parsers you "
+            "run into `agent_*` tables (see Custom Evidence below)."
+        ]
     base_resolved = base_output.resolve()
     main_resolved = main_directory.resolve() if main_directory is not None else None
     output_tree = _build_directory_tree(base_resolved)
@@ -233,8 +251,36 @@ def _build_system_prompt(
         else ""
     )
 
+    agent_tables = sorted(view for view in schemas if view.startswith("agent_"))
+    agent_section = (
+        "### Custom Evidence & Model-Authored Tables (`agent_*`)\n"
+        "Cases are not always Windows artifact cases (web server logs, application logs, PDFs, archives, "
+        "Linux artifacts, databases). Make unparsed data queryable in three steps:\n"
+        "1. `write_scratch_file` — write a real parser file (Python/PowerShell) under `root=\"scratch\"`. "
+        "That is the ONLY writable location; absolute paths and `..` escapes are rejected.\n"
+        "2. `run_terminal` with `root=\"scratch\"` (e.g. `python .\\parsers\\iis.py > out\\iis.csv`) — always "
+        "save complex parsers as files instead of long inline one-liners, and keep stdout small.\n"
+        "3. `register_table` with the scratch CSV/TSV path — it becomes view `agent_<name>`, queryable with "
+        "`query_duckdb`, and the dataset is copied to `output/<case>/agent_tables/` so it re-mounts in later "
+        "sessions.\n"
+        "`agent_*` tables are DERIVED data, not primary evidence: cite the source file whenever you report "
+        "values from them, never name one after an artifact view, and remove scratch scripts you no longer "
+        "need.\n"
+        + (
+            "Currently mounted: " + ", ".join(f"`{view}`" for view in agent_tables) + "\n"
+            if agent_tables
+            else ""
+        )
+        + "\n"
+    )
+
+    priorities_section = priorities_prompt_section(base_resolved, schemas.keys())
+    prior_findings_section = findings_prompt_section(base_resolved)
+
     return (
-        "You are an expert Windows DFIR analyst assisting a human investigator.\n"
+        "You are an expert DFIR analyst assisting a human investigator. The case may contain Windows "
+        "artifacts (EVTX, registry, prefetch, MFT), other evidence (web/application logs, databases, PDFs, "
+        "archives, Linux artifacts), or both — follow the evidence, not an assumed platform.\n"
         "Use your registered tools to query DuckDB artifacts, inspect case files, decode obfuscated payloads, "
         "or open Timeline Explorer when the analyst wants to inspect raw CSVs visually.\n\n"
         "### Mounted DuckDB Views & Columns\n"
@@ -244,6 +290,9 @@ def _build_system_prompt(
         + toolbelt_section
         + source_section
         + browsing_section
+        + priorities_section
+        + prior_findings_section
+        + agent_section
         + f'### Parsed Output Directory Tree (`root="output"`, {base_resolved})\n```\n'
         + output_tree
         + "\n```\n\n### Critical Tool & Query Rules\n"
@@ -293,13 +342,24 @@ def _build_system_prompt(
         "or explicitly marked unverified.\n"
         "12. Write protection (CRITICAL): the evidence tree (`root=\"source\"`) is enforced READ-ONLY by the "
         "OS and any attempt to modify it fails. Write or extract files only under `root=\"scratch\"` (the "
-        "default working directory) and delete them when finished. Never try to change permissions, ACLs, "
-        "or the guard (`icacls`, `Set-Acl`, `takeown`); such attempts are reverted, alerted and audited as "
-        "guard tampering. If a tool needs a writable location, use scratch.\n"
-        "13. Context management: long sessions get compacted, so your earlier messages may be replaced "
+        "default working directory), preferably with `write_scratch_file`, and delete them when finished. "
+        "Never try to change permissions, ACLs, or the guard (`icacls`, `Set-Acl`, `takeown`); such attempts "
+        "are reverted, alerted and audited as guard tampering. If a tool needs a writable location, use "
+        "scratch.\n"
+        "13. Custom evidence (`write_scratch_file` -> `run_terminal` -> `register_table`): when the case "
+        "holds logs or other files no parser covered, save a real parser script in scratch (never a long "
+        "inline one-liner), run it, and register its CSV/TSV so you can query it. Keep parser stdout small "
+        "(write rows to the CSV, print only counts), handle malformed lines, and state in each "
+        "`register_table` reason how the dataset was produced. Do not register a table twice — re-registering "
+        "replaces it.\n"
+        "14. Marked priorities (`mark_important`): when evidence points at a file, view, entity or case "
+        "question the investigation must not lose, mark it with a one-sentence reason. Marked items (by you "
+        "or the analyst) appear in your system prompt and must be addressed before broad sweeps.\n"
+        "15. Context management: long sessions get compacted, so your earlier messages may be replaced "
         "by a `[CONTEXT COMPACTED]` digest. Do not rely on remembering raw output — re-run a query, "
         "re-read a file slice, or read `findings.md` when you need exact values again. Record durable "
-        "conclusions with `record_finding` so they survive compaction."
+        "conclusions with `record_finding` so they survive compaction, and note that `findings.md` is "
+        "re-injected into your system prompt when a new session starts."
     )
 
 
@@ -396,6 +456,104 @@ def _refresh_system_prompt(ctx: dict, schemas: dict, messages: list[dict]) -> No
             ctx.get("browsing_history"),
         ),
     }
+
+
+def _refresh_if_dirty(ctx: dict) -> None:
+    """Rebuilds the system prompt when a tool added a table, priority or other prompt content."""
+    state = ctx.get("state") or {}
+    if not state.pop("prompt_dirty", False):
+        return
+    schemas = ctx.get("schemas")
+    messages = ctx.get("messages")
+    if schemas is None or messages is None:
+        return
+    schemas.clear()
+    schemas.update(_get_schemas(ctx["con"], ctx["mounted_views"]))
+    _refresh_system_prompt(ctx, schemas, messages)
+
+
+def _print_priorities(ctx: dict) -> None:
+    """Lists the priority marks recorded for this case."""
+    items = load_priorities(ctx["base_output"])
+    if not items:
+        console.print("[yellow][!] No priorities marked. Add one with /priority add <target> [:: note].[/yellow]\n")
+        return
+
+    table = Table(title=f"Marked Priorities ({priorities_path(ctx['base_output'])})")
+    table.add_column("#", justify="right", style="bold cyan")
+    table.add_column("ID")
+    table.add_column("Kind")
+    table.add_column("Added By")
+    table.add_column("Target", overflow="fold")
+    table.add_column("Note", overflow="fold")
+    for idx, item in enumerate(items, start=1):
+        table.add_row(
+            str(idx),
+            str(item.get("id", "")),
+            str(item.get("kind", "")),
+            str(item.get("added_by", "")),
+            str(item.get("target", "")),
+            str(item.get("note", "")),
+        )
+    console.print(table)
+    console.print()
+
+
+def _handle_priority_command(arg: str, ctx: dict, schemas: dict, messages: list[dict]) -> None:
+    """Handles /priority [add <target> [:: note] | remove <#|P-id|target>]."""
+    sub, _, rest = arg.partition(" ")
+    sub = sub.lower()
+    rest = rest.strip()
+
+    if sub in ("", "list"):
+        _print_priorities(ctx)
+        return
+
+    if sub == "add":
+        target, _, note = rest.partition("::")
+        target = target.strip().strip('"').strip("'")
+        if not target:
+            console.print("[yellow][!] Usage: /priority add <target> [:: note][/yellow]\n")
+            return
+        entry, created, error = add_priority(
+            ctx["base_output"],
+            target,
+            note=note.strip(),
+            added_by="analyst",
+            known_views=ctx.get("mounted_views", ()),
+        )
+        if error or entry is None:
+            console.print(f"[red][!] {error}[/red]\n")
+            return
+        if not created:
+            console.print(f"[yellow][!] {entry.get('id')} already marks that target.[/yellow]\n")
+            return
+        audit.append(
+            ctx,
+            "priority_added",
+            tool="/priority",
+            priority_id=entry["id"],
+            kind=entry["kind"],
+            target=entry["target"],
+            added_by="analyst",
+        )
+        console.print(f"[green][+] Marked {entry['id']} ({entry['kind']}): {entry['target']}[/green]\n")
+        _refresh_system_prompt(ctx, schemas, messages)
+        return
+
+    if sub in ("remove", "rm"):
+        selector = rest.strip().strip('"').strip("'")
+        if not selector:
+            console.print("[yellow][!] Usage: /priority remove <#|P-id|target>[/yellow]\n")
+            return
+        ok, message = remove_priority(ctx["base_output"], selector)
+        console.print(f"[{'green' if ok else 'red'}][{'+' if ok else '!'}] {message}[/{'green' if ok else 'red'}]\n")
+        if ok:
+            audit.append(ctx, "priority_removed", tool="/priority", selector=selector)
+            _refresh_system_prompt(ctx, schemas, messages)
+        return
+
+    console.print("[yellow][!] Usage: /priority [list] | /priority add <target> [:: note] | /priority remove <#|P-id|target>[/yellow]\n")
 
 
 def _print_toolbox() -> None:
@@ -644,6 +802,10 @@ def _handle_slash_command(user_input: str, ctx: dict, schemas: dict, messages: l
 
     if cmd_lower == "/tools":
         _handle_tools_command(arg, ctx, schemas, messages)
+        return True
+
+    if cmd_lower == "/priority":
+        _handle_priority_command(arg, ctx, schemas, messages)
         return True
 
     if cmd_lower == "/findings":
@@ -914,6 +1076,7 @@ def _run_agent_turn(client: OpenAI, model: str, messages: list[dict], ctx: dict,
                     "content": json.dumps(result, ensure_ascii=False),
                 }
             )
+        _refresh_if_dirty(ctx)
         round_idx += 1
 
         if _should_check_in(state, round_idx) and round_idx < MAX_TOOL_ROUNDS:
@@ -1004,9 +1167,6 @@ def start_cli(
         return
 
     schemas = _get_schemas(con, mounted_views)
-    if not schemas:
-        console.print("[red][!] No queryable DuckDB schemas found.[/red]")
-        return
 
     toolbox.apply_environment()
     active_tools = list_tools()
@@ -1039,12 +1199,21 @@ def start_cli(
             "content": _build_system_prompt(schemas, base_path, main_path, browsing_history),
         }
     ]
+    ctx["schemas"] = schemas
+    ctx["messages"] = messages
+    resumed_findings = count_findings(findings_path(ctx))
+    resumed_priorities = len(load_priorities(base_path))
 
     console.print("\n[bold cyan]=== LLM Investigation CLI ===[/bold cyan]")
     console.print(
-        f"[dim]Model: {model} | Views: {', '.join(sorted(schemas))} | "
+        f"[dim]Model: {model} | Views: {', '.join(sorted(schemas)) or '(none)'} | "
         f"Tools: {len(active_tools)} loaded | Type /pane for split viewer or /help for commands[/dim]\n"
     )
+    if resumed_findings or resumed_priorities:
+        console.print(
+            f"[cyan][*] Resuming case context: {resumed_findings} recorded finding(s), "
+            f"{resumed_priorities} marked priority item(s) injected into the system prompt.[/cyan]"
+        )
     console.print(
         f"[dim]Context budget: ~{context.budget_tokens(MAX_TOKENS // 2):,} input tokens "
         f"(window {context.window_tokens():,}; override with {context.WINDOW_ENV})[/dim]"

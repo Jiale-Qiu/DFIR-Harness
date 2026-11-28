@@ -23,11 +23,15 @@ Pipeline (see `main.py`):
    line and call the shared runner `run_ez_command` in `modules/parsers/_common.py`.
    Output goes to `output/<case>/<category>/*.csv`.
 4. `modules/triage.py` — mounts each CSV folder as a DuckDB view (`ARTIFACT_SOURCES` in
-   `modules/common.py` defines folder + filename pattern) and hands control to the CLI.
+   `modules/common.py` defines folder + filename pattern), mounts persisted agent datasets
+   (`output/<case>/agent_tables/*.csv|tsv` as `agent_<name>`), and hands control to the CLI —
+   including when nothing is mounted (log-only / non-Windows cases).
 5. `modules/llm_cli.py` — REPL: system prompt grounded in live view schemas, directory
-   tree and host shell context; streams OpenAI-compatible completions; runs up to
-   `MAX_TOOL_ROUNDS` tool calls per turn; handles `/help`, `/pane`, `/autosql`, `/checkin`,
-   reasoning level and thinking-mode slash commands. `_check_in` is a loop-level gate:
+   tree, host shell context, marked priorities and the persisted CER findings log; streams
+   OpenAI-compatible completions; runs up to `MAX_TOOL_ROUNDS` tool calls per turn; handles
+   `/help`, `/pane`, `/autosql`, `/checkin`, `/priority`, reasoning level and thinking-mode
+   slash commands. `_refresh_if_dirty` rebuilds the system prompt after a tool registers an
+   `agent_*` table or marks a priority. `_check_in` is a loop-level gate:
    every `state["checkin_every"]` tool rounds the model is asked for a Findings/Next
    step/Uncertain summary (`_STATUS_REQUEST`, tools disabled, rendered only inside the
    panel via `display=False`), which the analyst approves or redirects. `llm_ui` splits the
@@ -45,10 +49,16 @@ Pipeline (see `main.py`):
 8. `modules/tools/` — auto-discovered tool plugins (`__init__.py` imports every module
    and reads its `REGISTER` list). Each module exports `REGISTER = [{"schema": ...,
    "handler": fn}]` where handlers take `(args, ctx)` and return a dict. Current tools:
-   `query_duckdb`, `run_terminal`, `read_file`, `list_directory`, `calculate`,
-   `decode_base64`, `decode_hex`, `xor_decode`, `open_timeline_explorer`, `record_finding`.
-   `modules/tools/findings.py` writes the CER findings log (`output/<case>/findings.md`)
-   and is also read by the `/findings` command and the check-in nudge.
+   `query_duckdb`, `run_terminal`, `read_file`, `list_directory`, `write_scratch_file`,
+   `register_table`, `mark_important`, `calculate`, `decode_base64`, `decode_hex`,
+   `xor_decode`, `open_timeline_explorer`, `record_finding`.
+   `modules/tools/findings.py` writes the CER findings log (`output/<case>/findings.md`), feeds
+   `findings_prompt_section` into the system prompt of later sessions, and is also read by the
+   `/findings` command and the check-in nudge. `modules/tools/scratch_data.py` owns the only
+   model write path (`write_scratch_file`, confined to `_scratch`) plus `register_table`, which
+   persists the dataset under `output/<case>/agent_tables/` and mounts it as an `agent_*` view.
+   `modules/tools/priorities.py` owns `output/<case>/priorities.json` (analyst `/priority` command
+   and the agent's `mark_important` tool).
 9. `modules/toolbox.py` — persistent registry of analyst-supplied tool directories *and*
    individual tool files (`~/.dfir-harness/toolbox.json`, override with `DFIR_TOOLBOX_CONFIG`)
    plus pip package discovery. Registered directories are prepended to PATH (process-wide and
@@ -135,8 +145,9 @@ against evidence to "test" a code change.
   paths, Rich for all user-facing output.
 - **Respect the safety model.** Do not bypass or weaken the HITL confirmations, the
   read-only SQL validation in `modules/tools/duckdb_sql.py`, or the path confinement in
-  `modules/tools/file_reader.py` / `_resolve_cwd` in `terminal.py`. New tools must keep
-  the `REGISTER` schema/handler contract and return a dict.
+  `modules/tools/file_reader.py` / `_resolve_cwd` in `terminal.py` / `_resolve_scratch` in
+  `scratch_data.py` (model-authored files may only ever land in `_scratch`). New tools must
+  keep the `REGISTER` schema/handler contract and return a dict.
 - **Preserve the safety layers.** Never weaken, bypass or "simplify" `modules/guard.py`
   (ACE apply/restore/status), the audit chain in `modules/audit.py`, or the fingerprint/manifest
   checks in `modules/integrity.py`. `run_terminal` must keep auditing every outcome, re-checking

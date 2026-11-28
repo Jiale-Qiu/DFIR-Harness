@@ -38,6 +38,41 @@ prompt instead). Browser history is **detected but not parsed**: Chromium/Edge `
 agent's system prompt as `root="source"` paths, so browsing activity can be queried read-only from
 the CLI (Python `sqlite3`, DuckDB `sqlite_scanner`, or an ESE reader).
 
+Non-Windows Evidence & Agent Tables
+-----------------------------------
+Cases are not always Windows artifact cases. With no parsed CSVs the harness still starts the
+CLI (no mounted views), and the agent can turn any raw log or other evidence into queryable data.
+EZ Tools are only required when the scan actually finds Windows artifacts, so a log-only case
+starts without them:
+
+1. `write_scratch_file` — the agent saves a real parser script (Python/PowerShell) under
+   `output/<case>/_scratch`. This is the only writable location: absolute paths and `..` escapes
+   are rejected, each write is shown for approval, capped at 200 KB, hashed and audited.
+2. `run_terminal` with `root="scratch"` runs it, e.g. `python .\parsers\iis.py > out\iis.csv`.
+3. `register_table` mounts the CSV/TSV as view `agent_<name>` in the same DuckDB database, so it
+   joins with the artifact views and works with `query_duckdb`, `/show` and `/sql`. The dataset is
+   copied to `output/<case>/agent_tables/` and re-mounted automatically in later sessions.
+
+Agent tables are derived data: the system prompt tells the model to cite the source file, registered
+names cannot shadow artifact views, and registering the same name again replaces that table. Only
+`.csv`/`.tsv` is accepted — every column is VARCHAR, like the rest of the mounted views.
+
+Marked Priorities
+-----------------
+Files, DuckDB views, entities (IPs, users, hashes) or plain case statements can be flagged as
+important, by the analyst or by the agent, and every mark is persisted and audited:
+
+```
+/priority                                                    # list marks
+/priority add C:\cases\invoice.pdf :: check for execution    # '::' separates target from note
+/priority remove 2                                           # by index, P-id, or target
+```
+
+Marks live in `output/<case>/priorities.json` and are injected into the system prompt under
+"Marked Priorities (investigate first)", so the agent covers them before broad sweeps in this and
+every later session. The agent adds marks with the `mark_important` tool (a file, view, entity, or
+case question plus a one-sentence reason); only the analyst removes them.
+
 External Tools (CLI + pip)
 ---------------------------
 Anything already on PATH (or importable) is usable through `run_terminal`. To give the LLM
@@ -111,6 +146,12 @@ command) and a quotable `detail` (path, hash, timestamp, row value), so each cla
 back to raw data. Every write prints a transcript confirmation (id, confidence, evidence count,
 total, path) or a rejection reason, and `/findings` displays the whole log any time.
 
+The log is also re-injected into the system prompt when a session starts (full text up to a
+bounded budget, otherwise every finding heading plus the most recent entries). A new chat therefore
+resumes the case narrative without re-reading everything, and `record_finding` keeps numbering
+where the previous session stopped. The prompt frames those entries as unverified earlier-agent
+work, not established fact.
+
 Context Window Management
 -------------------------
 Long sessions are compacted per request, so the model never receives more than it can hold:
@@ -145,7 +186,10 @@ side effects are guarded:
   command) is flagged, audited as `evidence_modified`, and reported to the model.
 - **Scratch confinement** — `run_terminal` defaults to `root="scratch"`
   (`output/<case>/_scratch`), so relative-path writes land outside the case and evidence.
-  `/scratch` shows usage, `/scratch clean` wipes it; it is cleaned automatically on exit.
+  `write_scratch_file` (the model's file-authoring tool) is hard-confined to the same folder:
+  absolute paths and `..` escapes are rejected, and every write is approval-gated, size-capped
+  and audited. `/scratch` shows usage, `/scratch clean` wipes it; it is cleaned automatically on
+  exit.
 - **Tamper-evident audit log** — `output/<case>/audit.jsonl`, hash-chained (`prev` + `hash`):
   proposed / approved / declined / executed (+ exit code and stdout hash) / timeout / error /
   evidence_modified / guard_applied / guard_tampered / guard_restored / finding / cleanup.

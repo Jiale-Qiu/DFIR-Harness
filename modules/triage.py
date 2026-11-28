@@ -6,6 +6,7 @@ from rich.table import Table
 
 from modules import llm_cli
 from modules.common import ARTIFACT_SOURCES
+from modules.tools.scratch_data import mount_agent_tables
 
 console = Console(highlight=False)
 
@@ -71,9 +72,12 @@ def run_triage(
         con.execute("SET memory_limit = '2GB';")
 
         mounted_views = mount_views(con, base_output)
+        mounted_views |= mount_agent_tables(con, base_output)
         if not mounted_views:
-            console.print("[yellow][!] No valid CSVs found to mount in DuckDB.[/yellow]")
-            return
+            console.print(
+                "[yellow][!] No parsed artifact views or agent tables to mount — starting the CLI with no "
+                "mounted views (log-only or non-Windows evidence).[/yellow]"
+            )
 
         llm_cli.start_cli(
             con,
