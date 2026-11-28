@@ -10,6 +10,8 @@ EZ_TOOLS = {
     "registry": "RECmd.exe",
     "prefetch": "PECmd.exe",
     "mft": "MFTECmd.exe",
+    "amcache": "AmcacheParser.exe",
+    "jumplists": "JLECmd.exe",
 }
 
 

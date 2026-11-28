@@ -17,6 +17,27 @@ $env:OPENAI_API_KEY="gsk_your-key-here"
 $env:LLM_MODEL="llama-3.3-70b-versatile"
 ```
 
+Artifact Parsing
+----------------
+The scan walks the evidence tree, classifies files by signature/name, and asks before parsing
+each category with the matching Eric Zimmerman tool. Results land in `output/<case>/<folder>/`
+and are mounted as DuckDB views.
+
+| Artifact | Tool | Output folder / view |
+|---|---|---|
+| Event logs (`.evtx`) | `EvtxECmd.exe` | `evtx/` |
+| Registry hives | `RECmd.exe` with `Kroll_Batch.reb` | `registry/` |
+| Prefetch | `PECmd.exe` | `prefetch/` (`prefetch`, `prefetch_timeline`) |
+| `$MFT` / `$UsnJrnl` | `MFTECmd.exe` | `mft/`, `usnjrnl/` |
+| Amcache (`Amcache.hve`) | `AmcacheParser.exe -i` | `amcache/` |
+| Jump lists (`*Destinations-ms`) | `JLECmd.exe` | `jumplists/` |
+
+Every tool above is checked on PATH at startup (an EZ Tools folder can be pasted at the
+prompt instead). Browser history is **detected but not parsed**: Chromium/Edge `History`, Firefox
+`places.sqlite`, and IE/legacy Edge `WebCacheV01.dat` are reported at scan time and listed in the
+agent's system prompt as `root="source"` paths, so browsing activity can be queried read-only from
+the CLI (Python `sqlite3`, DuckDB `sqlite_scanner`, or an ESE reader).
+
 External Tools (CLI + pip)
 ---------------------------
 Anything already on PATH (or importable) is usable through `run_terminal`. To give the LLM

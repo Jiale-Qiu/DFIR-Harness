@@ -6,7 +6,8 @@ from pathlib import Path
 from rich.console import Console
 
 from modules import preflight, scanner, triage
-from modules.parsers import evtxParser, mftParser, prefetchParser, registryParser
+from modules.common import browser_name
+from modules.parsers import amcacheParser, evtxParser, jumpListParser, mftParser, prefetchParser, registryParser
 
 console = Console(highlight=False)
 
@@ -16,7 +17,11 @@ PARSERS = {
     "prefetch": prefetchParser.parse,
     "mft": mftParser.parse,
     "usnjrnl": mftParser.parse_usnjrnl,
+    "amcache": amcacheParser.parse,
+    "jumplists": jumpListParser.parse,
 }
+
+MAX_BROWSING_LINES = 15
 
 
 def getValidDirectory(cli_path: str | None = None) -> Path | None:
@@ -63,6 +68,19 @@ def _prompt_parse_decision(category: str, file_count: int) -> str:
         console.print("[red][!] Invalid choice. Press Enter for Yes, or enter n / a.[/red]")
 
 
+def _report_browsing_history(items: list[Path]) -> None:
+    """Reports whether browser history stores were found (they are inspected, never parsed here)."""
+    if not items:
+        console.print("\n[yellow][-] No browser history databases found in the evidence tree.[/yellow]")
+        return
+
+    console.print(f"\n[green][+] Browser history detected ({len(items)} file(s)):[/green]")
+    for item in items[:MAX_BROWSING_LINES]:
+        console.print(f"    - {browser_name(item)}: {item}")
+    if len(items) > MAX_BROWSING_LINES:
+        console.print(f"    ... and {len(items) - MAX_BROWSING_LINES} more (see the source tree in the CLI).")
+
+
 def main() -> None:
     console.print("\ncleb's DFIR harness v1.0\n")
 
@@ -86,6 +104,7 @@ def main() -> None:
     console.print(f"Main directory set to: {main_directory}\n")
 
     base_output = Path("output") / (main_directory.resolve().name or "case")
+    browsing_files: list[Path] = []
 
     if args.skip_parse:
         if not base_output.is_dir() or not any(base_output.rglob("*.csv")):
@@ -93,6 +112,8 @@ def main() -> None:
             console.print("    Run without --skip-parse first to generate the CSVs.")
             return
         console.print(f"[cyan][*] Skipping parse. Using existing CSVs in: {base_output.resolve()}[/cyan]\n")
+        browsing_files = scanner.scanDirectory(main_directory)["browsing"]
+        _report_browsing_history(browsing_files)
     else:
         if args.clear and base_output.exists():
             if args.dry_run:
@@ -107,6 +128,9 @@ def main() -> None:
         for category, items in files.items():
             console.print(f"{category.upper()}: {len(items)} files")
             time.sleep(0.05)
+
+        _report_browsing_history(files["browsing"])
+        browsing_files = files["browsing"]
 
         parse_all = False
         for category, file_list in files.items():
@@ -132,7 +156,7 @@ def main() -> None:
                 PARSERS[category](file_list, base_output / category, dry_run=args.dry_run)
 
     if not args.dry_run:
-        triage.run_triage(base_output, main_directory=main_directory)
+        triage.run_triage(base_output, main_directory=main_directory, browsing_history=browsing_files)
 
 
 if __name__ == "__main__":

@@ -11,9 +11,14 @@ touches evidence requires analyst approval.
 Pipeline (see `main.py`):
 
 1. `modules/preflight.py` — verifies `EvtxECmd.exe`, `RECmd.exe`, `PECmd.exe`,
-   `MFTECmd.exe` are on PATH; can append a user-supplied folder to the session PATH.
+   `MFTECmd.exe`, `AmcacheParser.exe` and `JLECmd.exe` are on PATH; can append a
+   user-supplied folder to the session PATH.
 2. `modules/scanner.py` — classifies files by magic bytes (`SIGNATURES`) plus filename
-   heuristics (`$J` / UsnJrnl). Categories: `evtx`, `registry`, `prefetch`, `mft`, `usnjrnl`.
+   heuristics (`$J` / UsnJrnl, `Amcache*.hve`, `*Destinations-ms`) and flags browser
+   history stores (`_match_browsing_history`). Categories: `evtx`, `registry`, `prefetch`,
+   `mft`, `usnjrnl`, `amcache`, `jumplists`, `browsing`. Browser history is reported at
+   scan time and passed to the CLI (`browsing_history`) for the system prompt, but never
+   parsed by the harness.
 3. `modules/parsers/*.py` — thin per-artifact wrappers that build an EZ-Tools command
    line and call the shared runner `run_ez_command` in `modules/parsers/_common.py`.
    Output goes to `output/<case>/<category>/*.csv`.

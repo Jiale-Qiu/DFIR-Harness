@@ -62,7 +62,11 @@ def mount_views(con, base_output: Path) -> set[str]:
     return mounted_views
 
 
-def run_triage(base_output: Path, main_directory: Path | None = None) -> None:
+def run_triage(
+    base_output: Path,
+    main_directory: Path | None = None,
+    browsing_history: list[Path] | None = None,
+) -> None:
     with duckdb.connect(":memory:") as con:
         con.execute("SET memory_limit = '2GB';")
 
@@ -71,4 +75,10 @@ def run_triage(base_output: Path, main_directory: Path | None = None) -> None:
             console.print("[yellow][!] No valid CSVs found to mount in DuckDB.[/yellow]")
             return
 
-        llm_cli.start_cli(con, mounted_views, base_output, main_directory=main_directory)
+        llm_cli.start_cli(
+            con,
+            mounted_views,
+            base_output,
+            main_directory=main_directory,
+            browsing_history=browsing_history,
+        )

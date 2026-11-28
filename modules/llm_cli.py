@@ -13,7 +13,7 @@ from rich.markdown import Markdown
 from rich.table import Table
 
 from modules import audit, context, guard, integrity, toolbox
-from modules.common import format_bytes, safe_int
+from modules.common import browser_name, format_bytes, safe_int
 from modules.llm_ui import (
     ConfirmDecision,
     StreamRenderer,
@@ -43,6 +43,7 @@ DEFAULT_CHECKIN_ROUNDS = 3
 AUDIT_TAIL = 40
 MAX_TOOL_ROUNDS = 10
 MAX_TOKENS = 16384
+_MAX_BROWSING_PROMPT_ENTRIES = 25
 
 _STATUS_REQUEST = (
     "Check in with the analyst now. Do not call tools.\n"
@@ -126,10 +127,54 @@ def _build_directory_tree(root_dir: Path, max_entries: int = 120, max_depth: int
     return "\n".join(lines)
 
 
+def _browsing_history_section(
+    browsing_history: list[Path] | None,
+    main_resolved: Path | None,
+) -> str:
+    """Lists detected browser history stores so the model queries them instead of guessing."""
+    if browsing_history is None:
+        return ""
+
+    if not browsing_history:
+        return (
+            "### Browser History\n"
+            "No browser history store (Chromium/Edge `History`, Firefox `places.sqlite`, "
+            "IE/legacy Edge `WebCacheV01.dat`) was detected in the evidence tree. Treat browsing "
+            "activity as unavailable unless the analyst points you at a store.\n\n"
+        )
+
+    lines: list[str] = []
+    for store in browsing_history[:_MAX_BROWSING_PROMPT_ENTRIES]:
+        resolved = store.resolve()
+        try:
+            shown = resolved.relative_to(main_resolved).as_posix() if main_resolved else str(resolved)
+        except ValueError:
+            shown = str(resolved)
+        try:
+            size = format_bytes(store.stat().st_size)
+        except OSError:
+            size = "?"
+        lines.append(f"- {browser_name(store)}: `{shown}` ({size})")
+    if len(browsing_history) > _MAX_BROWSING_PROMPT_ENTRIES:
+        lines.append(
+            f"- ... and {len(browsing_history) - _MAX_BROWSING_PROMPT_ENTRIES} more (use `list_directory`)"
+        )
+
+    return (
+        "### Browser History (detected, unparsed)\n"
+        'These stores sit under `root="source"` and are NOT mounted in DuckDB. Inspect them read-only '
+        "with `run_terminal` (Python `sqlite3`, DuckDB `sqlite_scanner`, or an ESE reader for "
+        "`WebCacheV01.dat`); copy a store to scratch first if it is locked. Chromium/Edge `History` and "
+        "Firefox `places.sqlite` hold visits, downloads and cookies; `WebCacheV01.dat` is an ESE "
+        "container.\n" + "\n".join(lines) + "\n\n"
+    )
+
+
 def _build_system_prompt(
     schemas: dict[str, dict],
     base_output: Path,
     main_directory: Path | None = None,
+    browsing_history: list[Path] | None = None,
 ) -> str:
     """Builds the DFIR system prompt grounded in live DuckDB schemas, host shell context, and file trees."""
     schema_lines = [
@@ -177,6 +222,7 @@ def _build_system_prompt(
             )
 
     toolbelt = toolbox.describe_tools()
+    browsing_section = _browsing_history_section(browsing_history, main_resolved)
     toolbelt_section = (
         "### Analyst-Registered Extra Tools\n"
         f"{toolbelt}\n"
@@ -197,6 +243,7 @@ def _build_system_prompt(
         + env_section
         + toolbelt_section
         + source_section
+        + browsing_section
         + f'### Parsed Output Directory Tree (`root="output"`, {base_resolved})\n```\n'
         + output_tree
         + "\n```\n\n### Critical Tool & Query Rules\n"
@@ -342,7 +389,12 @@ def _refresh_system_prompt(ctx: dict, schemas: dict, messages: list[dict]) -> No
     """Rebuilds the system prompt so newly registered tools appear in the next turn."""
     messages[0] = {
         "role": "system",
-        "content": _build_system_prompt(schemas, ctx["base_output"], ctx.get("main_directory")),
+        "content": _build_system_prompt(
+            schemas,
+            ctx["base_output"],
+            ctx.get("main_directory"),
+            ctx.get("browsing_history"),
+        ),
     }
 
 
@@ -942,6 +994,7 @@ def start_cli(
     mounted_views: set[str],
     base_output: Path,
     main_directory: Path | None = None,
+    browsing_history: list[Path] | None = None,
 ) -> None:
     """Interactive DFIR investigation CLI with DuckDB schema grounding and HITL tool execution."""
     api_key = os.environ.get("OPENAI_API_KEY")
@@ -966,6 +1019,7 @@ def start_cli(
         "mounted_views": mounted_views,
         "base_output": base_path,
         "main_directory": main_path,
+        "browsing_history": browsing_history,
         "state": {
             "reasoning": DEFAULT_REASONING,
             "thinking_mode": DEFAULT_THINKING_MODE,
@@ -979,7 +1033,12 @@ def start_cli(
         },
     }
     _setup_safety(ctx)
-    messages = [{"role": "system", "content": _build_system_prompt(schemas, base_path, main_path)}]
+    messages = [
+        {
+            "role": "system",
+            "content": _build_system_prompt(schemas, base_path, main_path, browsing_history),
+        }
+    ]
 
     console.print("\n[bold cyan]=== LLM Investigation CLI ===[/bold cyan]")
     console.print(

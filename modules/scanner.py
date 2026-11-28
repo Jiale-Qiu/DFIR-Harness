@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from modules.common import BROWSER_MARKERS
+
 # (artifact_key, magic_bytes, offset)
 SIGNATURES = [
     ("evtx", b"ElfFile\x00", 0),
@@ -10,7 +12,11 @@ SIGNATURES = [
     ("mft", b"FILE*", 0),
 ]
 
-_HEADER_READ_SIZE = max(offset + len(magic) for _, magic, offset in SIGNATURES)
+_SQLITE_MAGIC = b"SQLite format 3\x00"
+
+_HEADER_READ_SIZE = max(
+    [offset + len(magic) for _, magic, offset in SIGNATURES] + [len(_SQLITE_MAGIC)]
+)
 
 
 def testFileMagic(item: Path | str, magicBytes: bytes, offset: int = 0) -> bool:
@@ -34,7 +40,24 @@ def _match_filename(item: Path) -> str | None:
         return None
     if name == "$j" or name.endswith(("_$j", "-$j")) or ("usnjrnl" in name and "$max" not in name):
         return "usnjrnl"
+    if name.startswith("amcache") and name.endswith(".hve"):
+        return "amcache"
+    if name.endswith((".automaticdestinations-ms", ".customdestinations-ms")):
+        return "jumplists"
     return None
+
+def _match_browsing_history(item: Path, header: bytes) -> str | None:
+    """Flags browser history stores; the file name and a known browser folder must both match."""
+    name = item.name.lower()
+    if name == "webcachev01.dat":
+        return "browsing"
+    if name not in ("history", "places.sqlite"):
+        return None
+    if not {part.lower() for part in item.parts} & set(BROWSER_MARKERS):
+        return None
+    if not header.startswith(_SQLITE_MAGIC):
+        return None
+    return "browsing"
 
 def scanDirectory(directory: Path | str) -> dict[str, list[Path]]:
     target_path = Path(directory)
@@ -44,6 +67,9 @@ def scanDirectory(directory: Path | str) -> dict[str, list[Path]]:
         "prefetch": [],
         "mft": [],
         "usnjrnl": [],
+        "amcache": [],
+        "jumplists": [],
+        "browsing": [],
     }
 
     if not target_path.is_dir():
@@ -58,7 +84,8 @@ def scanDirectory(directory: Path | str) -> dict[str, list[Path]]:
         except OSError:
             continue
 
-        category = _match_header(header) or _match_filename(item)
+        # File name wins so Amcache.hve is not swallowed by the generic registry signature
+        category = _match_filename(item) or _match_header(header) or _match_browsing_history(item, header)
         if category:
             files[category].append(item)
 
