@@ -57,6 +57,13 @@ MAX_TOOL_ROUNDS = 10
 MAX_TOKENS = 16384
 _MAX_BROWSING_PROMPT_ENTRIES = 25
 
+_FINAL_ROUND_NUDGE = (
+    "Harness note: the toolbelt is unavailable for this round — the tool-round budget is spent. "
+    "Do not describe or plan tool calls. Write the final DFIR report now for what is established so "
+    "far: what you did, what looks suspicious (with exact evidence), what is still unverified, and "
+    "what you would investigate next if the analyst asks."
+)
+
 _STATUS_REQUEST = (
     "Check in with the analyst now. Do not call tools.\n"
     "Reply with at most 8 short lines, one label per line, using exactly these labels:\n"
@@ -1051,7 +1058,12 @@ def _run_agent_turn(client: OpenAI, model: str, messages: list[dict], ctx: dict,
     while round_idx < MAX_TOOL_ROUNDS:
         # Reserve the final round (and empty-reply retries) for synthesis
         allow_tools = (round_idx < (MAX_TOOL_ROUNDS - 1)) and (empty_retries == 0)
-        call_messages = _build_retry_messages(messages, last_reasoning) if empty_retries > 0 else messages
+        if empty_retries > 0:
+            call_messages = _build_retry_messages(messages, last_reasoning)
+        elif not allow_tools:
+            call_messages = [*messages, {"role": "user", "content": _FINAL_ROUND_NUDGE}]
+        else:
+            call_messages = messages
         call_messages, _dropped = _fit_context(call_messages, state)
 
         reply, reasoning, tool_calls, finish_reason = _stream_completion(
