@@ -1,11 +1,12 @@
 from dataclasses import dataclass
+import difflib
 import os
 import re
 import threading
 
 from rich import box
 from rich.columns import Columns
-from rich.console import Console, Group
+from rich.console import Console, Group, RenderableType
 from rich.live import Live
 from rich.markdown import Markdown
 from rich.panel import Panel
@@ -221,39 +222,97 @@ class StreamRenderer:
         return Group(panel, status_row)
 
 
-def print_help() -> None:
-    """Prints available investigation CLI slash commands."""
-    table = Table(box=box.SIMPLE, show_header=True, header_style="bold cyan", padding=(0, 2, 0, 0))
-    table.add_column("Command", style="bold green")
-    table.add_column("Description")
+_HELP_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
+    (
+        "Investigation",
+        (
+            ("/sql <query>", "Run a read-only DuckDB query"),
+            ("/show [n]", "Show the result table for query #n (default: latest)"),
+            ("/schema", "List mounted views, row counts, and columns"),
+            ("/findings", "Show the CER findings log for this case"),
+            ("/priority [list]", "List targets marked important in this case"),
+            ("/priority add <target>", "Mark a target important (':: note' adds a reason)"),
+            ("/priority remove <#|id>", "Remove a priority by index or P-id"),
+            ("/pane [off]", "Open or close the right-side query viewer pane"),
+        ),
+    ),
+    (
+        "Model control",
+        (
+            ("/reasoning <level>", "Set reasoning effort: low, medium, high, off"),
+            ("/thinking <mode>", "Set thinking display: collapse, full, or off"),
+            ("/autosql [on|off]", "Auto-run validated read-only SQL (default: off)"),
+            ("/checkin <n|on|off>", "Pause for approval every n tool rounds"),
+        ),
+    ),
+    (
+        "Tools & workspace",
+        (
+            ("/tools [list]", "List tool dirs/files, pip packages, and AI tools"),
+            ("/tools add <dir|file>", "Register a tool directory (PATH) or single file"),
+            ("/tools remove <dir|file|#>", "Unregister a tool directory or file"),
+            ("/tools pip install <pkgs>", "Install packages for this interpreter"),
+            ("/scratch [clean]", "Show the scratch dir or wipe its contents"),
+        ),
+    ),
+    (
+        "Case safety",
+        (
+            ("/guard", "Show evidence write-protection status"),
+            ("/audit [n|verify]", "Show recent audit events or verify the chain"),
+            ("/integrity [snapshot|verify]", "Re-baseline hashes or diff against the baseline"),
+        ),
+    ),
+    (
+        "Session",
+        (
+            ("/clear", "Clear conversation and cached query results"),
+            ("/help", "Show this command reference"),
+            ("exit", "Exit the investigation CLI"),
+        ),
+    ),
+)
 
-    for cmd, desc in (
-        ("/pane [off]", "Open right-side query viewer pane (or '/pane off' to close it)"),
-        ("/show [n]", "Show the result table for query #n (defaults to latest)"),
-        ("/sql <query>", "Execute a read-only DuckDB SQL query directly"),
-        ("/autosql [on|off]", "Toggle auto-accept for validated read-only SQL (default: off)"),
-        ("/checkin <n|on|off>", "Pause every n tool rounds to approve or redirect the model's plan"),
-        ("/schema", "List mounted DuckDB views, row counts, and columns"),
-        ("/findings", "Show the CER findings log written for this case"),
-        ("/priority [list]", "List files/entities/statements marked as important for this case"),
-        ("/priority add <target>", "Mark a target important (':: note' to add a reason) for this case"),
-        ("/priority remove <#|id>", "Remove a marked priority by index or P-id"),
-        ("/guard", "Show the kernel evidence write-protection status"),
-        ("/scratch [clean]", "Show the writable scratch dir or wipe its contents"),
-        ("/audit [n|verify]", "Show recent audit events or verify the hash chain"),
-        ("/integrity [snapshot|verify]", "Re-baseline evidence hashes or diff against the baseline"),
-        ("/tools [list]", "List registered tool directories/files, pip packages, and AI tools"),
-        ("/tools add <dir|file>", "Register a directory (added to PATH) or a single tool file (by path)"),
-        ("/tools remove <dir|file|#>", "Unregister a tool directory or file by path or number"),
-        ("/tools pip install <pkgs>", "pip install packages for this interpreter (auto-detected)"),
-        ("/reasoning <level>", "Set reasoning effort: low, medium, high, or off"),
-        ("/thinking <mode>", "Set thinking display: collapse (live->collapse), full, or off"),
-        ("/clear", "Clear conversation history and cached query results"),
-        ("/help", "Show this command reference"),
-        ("exit", "Exit the investigation CLI"),
-    ):
-        table.add_row(cmd, desc)
-    console.print(table)
+
+def _help_command_tokens() -> list[str]:
+    """Returns the unique command tokens shown in the help reference."""
+    tokens = (cmd.split(" ", 1)[0] for _, entries in _HELP_GROUPS for cmd, _ in entries)
+    return list(dict.fromkeys(tokens))
+
+
+def print_help() -> None:
+    """Prints available investigation CLI slash commands, grouped by purpose."""
+    renderables: list[RenderableType] = []
+    for title, entries in _HELP_GROUPS:
+        table = Table(box=None, show_header=False, pad_edge=False, padding=(0, 3, 0, 0))
+        table.add_column("Command", no_wrap=True, min_width=28)
+        table.add_column("Description", overflow="fold")
+        for cmd, desc in entries:
+            table.add_row(Text(cmd, style="bold green"), Text(desc))
+        renderables.append(Text(f"\n{title}", style="bold cyan"))
+        renderables.append(table)
+
+    renderables.append(Text("\nType a question without '/' to send it to the model.", style="dim"))
+    console.print(
+        Panel(
+            Group(*renderables),
+            title="[bold]Slash Command Reference[/bold]",
+            title_align="left",
+            border_style="cyan",
+            padding=(0, 1),
+        )
+    )
+
+
+def print_unknown_command(cmd: str) -> None:
+    """Reports an unrecognized slash command locally instead of forwarding it to the model."""
+    line = Text("[!] Unknown command: ", style="yellow")
+    line.append(cmd, style="bold yellow")
+    console.print(line)
+    match = difflib.get_close_matches(cmd.lower(), _help_command_tokens(), n=1, cutoff=0.6)
+    hint = f"    Did you mean {match[0]}?" if match else "    Type /help for the full list."
+    console.print(Text(hint, style="dim"))
+    console.print()
 
 
 def print_result_table(entry: dict, max_rows: int = 50) -> None:

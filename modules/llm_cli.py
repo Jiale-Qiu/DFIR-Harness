@@ -21,6 +21,7 @@ from modules.llm_ui import (
     console,
     print_help,
     print_result_table,
+    print_unknown_command,
 )
 from modules.pane_bridge import (
     clear_result_pane,
@@ -703,7 +704,7 @@ def _take_snapshot(ctx: dict, source: Path) -> dict | None:
 
 
 def _handle_slash_command(user_input: str, ctx: dict, schemas: dict, messages: list[dict]) -> bool:
-    """Handles local CLI commands. Returns True if input was consumed locally."""
+    """Handles local CLI commands; unknown slash input is reported and never sent to the model."""
     cmd, _, arg = user_input.partition(" ")
     cmd_lower = cmd.lower()
     arg = arg.strip()
@@ -941,7 +942,8 @@ def _handle_slash_command(user_input: str, ctx: dict, schemas: dict, messages: l
         console.print("[cyan][*] Conversation and query cache cleared.[/cyan]\n")
         return True
 
-    return False
+    print_unknown_command(cmd)
+    return True
 
 
 def _build_retry_messages(messages: list[dict], last_reasoning: str) -> list[dict]:
@@ -1288,10 +1290,11 @@ def start_cli(
 
             if not user_input:
                 continue
-            if user_input.lower() in ("exit", "quit", "/q"):
+            if user_input.lower() in ("exit", "quit", "/q", "/exit", "/quit"):
                 console.print("[yellow][-] Exiting LLM CLI.[/yellow]")
                 break
-            if user_input.startswith("/") and _handle_slash_command(user_input, ctx, schemas, messages):
+            if user_input.startswith("/"):
+                _handle_slash_command(user_input, ctx, schemas, messages)
                 continue
 
             turn_start_idx = len(messages)
